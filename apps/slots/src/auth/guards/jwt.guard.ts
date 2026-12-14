@@ -1,15 +1,18 @@
-import { JwtService } from "@nestjs/jwt";
 import { Request } from "express";
+import type { JWTVerifyGetKey } from "jose";
 import { Role } from "@prisma/client";
 import {
   CanActivate,
   ExecutionContext,
+  Inject,
   Injectable,
   UnauthorizedException,
 } from "@nestjs/common";
 import { PrismaService } from "src/prisma/prisma.service";
 import { IS_PUBLIC_KEY } from "src/auth/decorator/public.decorator";
 import { Reflector } from "@nestjs/core";
+import { JWKS_KEY } from "src/auth/jwks";
+import { verifyAccessToken } from "src/auth/verify-access-token";
 
 export interface JwtPayload {
   sub: string;
@@ -30,7 +33,7 @@ export interface RequestWithUser extends Request {
 @Injectable()
 export class JwtGuard implements CanActivate {
   constructor(
-    private jwtService: JwtService,
+    @Inject(JWKS_KEY) private jwks: JWTVerifyGetKey,
     private prisma: PrismaService,
     private reflector: Reflector,
   ) {}
@@ -50,7 +53,7 @@ export class JwtGuard implements CanActivate {
       throw new UnauthorizedException("You are not logged in");
     }
     try {
-      const payload = await this.jwtService.verifyAsync<JwtPayload>(token);
+      const payload = await verifyAccessToken(token, this.jwks);
 
       const user = await this.prisma.user.findUnique({
         where: { id: payload.sub },

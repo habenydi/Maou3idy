@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { refreshSession } from './authRefresh';
 
 const axiosInstance = axios.create({
   baseURL: process.env.NEXT_PUBLIC_URL,
@@ -26,7 +27,18 @@ axiosInstance.interceptors.request.use(
 // ─── Response Interceptor: normalize errors ───────────────────────────────
 axiosInstance.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const original = error.config;
+    if (
+      error.response?.status === 401 &&
+      typeof window !== 'undefined' &&
+      original &&
+      !original._retried
+    ) {
+      original._retried = true;
+      if (await refreshSession()) return axiosInstance(original);
+    }
+
     const message =
       error.response?.data?.message ||
       error.response?.data?.error ||
@@ -87,7 +99,7 @@ export async function fetchServices(doctorId: string) {
   return res.json();
 }
 
-export async function createServiceApi(doctorId: string, data: any) {
+export async function createServiceApi(doctorId: string, data: Record<string, unknown>) {
   const res = await apiFetch('/services', {
     method: 'POST',
     body: JSON.stringify({ ...data, doctorId }),
@@ -106,7 +118,7 @@ export async function deleteServiceApi(doctorId: string, serviceId: string) {
   return res.json();
 }
 
-export async function updateServiceApi(doctorId: string, serviceId: string, data: any) {
+export async function updateServiceApi(doctorId: string, serviceId: string, data: Record<string, unknown>) {
   const res = await apiFetch(`/services/${doctorId}/${serviceId}`, {
     method: 'PATCH',
     body: JSON.stringify(data),

@@ -1,33 +1,41 @@
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   UnauthorizedException,
 } from "@nestjs/common";
+import { isAPIError } from "better-auth/api";
+import { decodeJwt } from "jose";
+import type { JWTVerifyGetKey } from "jose";
+import { AccessTokenService } from "src/better-auth/access-token.service";
+import { BETTER_AUTH, JWKS_KEY } from "src/better-auth/auth";
+import { readAuthEnv } from "src/better-auth/auth-env";
+import type { Auth } from "src/better-auth/auth";
+import { verifyAccessToken } from "src/better-auth/verify-access-token";
 import { LoginDto } from "./dto/login.dto";
 import { RegisterDto } from "./dto/register.dto";
 import * as bcrypt from "bcrypt";
-import { JwtService } from "@nestjs/jwt";
 import { UsersService } from "src/users/users.service";
 import { ForgetPasswordDto } from "./dto/forget_password.dto";
 import { Role, User } from "@prisma/client";
 import { DoctorRegisterDto } from "./dto/DoctorRegister.dto";
 import { DoctorService } from "src/doctor/doctor.service";
-import { JwtPayload } from "./guards/jwt.guard";
 import { PrismaService } from "src/prisma/prisma.service";
 import { RabbitMqService } from "src/rabbitmq/rabbitmq.service";
 import { CloudinaryService } from "src/cloudinary/cloudinary.service";
-import { GoogleProfile } from "./strategies/google.strategy";
 
 @Injectable()
 export class AuthService {
   constructor(
-    private jwtService: JwtService,
     private UserService: UsersService,
     private readonly doctorService: DoctorService,
     private readonly prisma: PrismaService,
     private readonly rabbitMqService: RabbitMqService,
     private readonly cloudinaryService: CloudinaryService,
+    @Inject(BETTER_AUTH) private readonly auth: Auth,
+    @Inject(JWKS_KEY) private readonly jwks: JWTVerifyGetKey,
+    private readonly accessTokens: AccessTokenService,
   ) {}
 
   private get frontendBaseUrl() {
@@ -36,11 +44,6 @@ export class AuthService {
 
   private emitEvent(pattern: string, data: unknown) {
     this.rabbitMqService.emit(pattern, data).subscribe();
-  }
-
-  private signToken(payload: JwtPayload, expiresIn: string) {
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-    return this.jwtService.sign(payload, { expiresIn } as any);
   }
 
   private ensurePasswordStrength(password: string) {
@@ -57,103 +60,87 @@ export class AuthService {
   private normalizeEmail(email: string) {
     return email.trim().toLowerCase();
   }
-  async register(body: RegisterDto) {
-    this.ensurePasswordStrength(body.password);
-    const email = this.normalizeEmail(body.email);
-    const hashedPassword = await this.hashPassword(body.password);
-    if (await this.UserService.findByEmail(email)) {
-      throw new BadRequestException("Email already exists");
-    }
-    const [user, token] = await this.prisma.$transaction(async (tx) => {
-      const updateUser = await this.UserService.create({
-        ...body,
-        email,
-        password: hashedPassword,
-      });
-
-      const payload: JwtPayload = {
-        sub: String(updateUser.id),
-        name: updateUser.name,
-        email: updateUser.email,
-        role: Role.USER,
-        verified: updateUser.verified,
-      };
-      const token = this.signToken(payload, "1d");
-      await tx.auditlog.create({
-        data: {
-          user_id: updateUser.id,
-          action: "User registered with email: " + updateUser.email,
-        },
-      });
-
-      const stats = await tx.stats.findFirst();
-      if (!stats) {
-        await tx.stats.create({
-          data: {
-            TotalUsers: 1,
-          },
-        });
-      } else {
-        await tx.stats.update({
-          where: { id: stats.id },
-          data: {
-            TotalUsers: {
-              increment: 1,
-            },
-          },
-        });
-      }
-      await tx.notification.create({
-        data: {
-          user_id: updateUser.id,
-          message: `Welcome ${updateUser.name}! Thank you for registering. Please verify your email to access all features.`,
-          title: "Welcome to Our Platform!",
-          isRead: false,
-        },
-      });
-      return [updateUser, token];
-    });
-
-    this.emitEvent("user.created", {
+  private toUserResponse(user: User) {
+    return {
       id: user.id,
       email: user.email,
       name: user.name,
-      token: token,
-      role: String(Role.USER),
+      phone: user.phone,
+      role: String(user.role),
       verified: user.verified,
-    });
-    return {
-      statusCode: 201,
-      message: "User registered successfully",
-      token: token,
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        phone: user.phone,
-        verified: user.verified,
-        role: String(Role.USER),
-      },
     };
   }
-  async login(Body: LoginDto) {
-    const email = this.normalizeEmail(Body.email);
-    const user = await this.UserService.findByEmail(email);
-    if (!user) {
-      throw new UnauthorizedException("User not found");
+
+  /**
+   * Signs up through Better Auth (which also signs in). The side effects (audit
+   * log, stats, welcome notification, user.created) run in its
+   * databaseHooks.user.create.after.
+   */
+  async register(body: RegisterDto, headers: Headers) {
+    this.ensurePasswordStrength(body.password);
+    const email = this.normalizeEmail(body.email);
+    if (await this.UserService.findByEmail(email)) {
+      throw new BadRequestException("Email already exists");
     }
-    const isMatched = await this.compare(Body.password, user.password);
-    if (!isMatched) {
-      throw new UnauthorizedException("Wrong password");
+    let result: { headers: Headers; response: { user: { id: string } } };
+    try {
+      result = await this.auth.api.signUpEmail({
+        body: {
+          email,
+          password: body.password,
+          name: body.name,
+          phone: body.phone,
+        },
+        headers,
+        returnHeaders: true,
+      });
+    } catch (error) {
+      if (
+        isAPIError(error) &&
+        String(error.body?.code ?? "").startsWith("USER_ALREADY_EXISTS")
+      ) {
+        throw new BadRequestException("Email already exists");
+      }
+      if (isAPIError(error)) {
+        throw new BadRequestException(error.body?.message ?? error.message);
+      }
+      throw error;
     }
-    const payload: JwtPayload = {
-      sub: String(user.id),
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      verified: user.verified,
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: result.response.user.id },
+    });
+    const token = await this.accessTokens.issueFor(user.id);
+    return {
+      headers: result.headers,
+      token,
+      user: this.toUserResponse(user),
     };
-    const token = this.signToken(payload, "1d");
+  }
+
+  /** Signs in through Better Auth; every failure is the same generic 401. */
+  async login(body: LoginDto, headers: Headers) {
+    const email = this.normalizeEmail(body.email);
+    let result: { headers: Headers; response: { user: { id: string } } };
+    let token: string;
+    try {
+      result = await this.auth.api.signInEmail({
+        body: { email, password: body.password },
+        headers,
+        returnHeaders: true,
+      });
+      token = await this.accessTokens.issueFor(result.response.user.id);
+    } catch (error) {
+      // Better Auth's rejections (bad password, unknown email, bad input) and
+      // issueFor's banned/missing user all look the same; real failures
+      // (e.g. the DB) stay 5xx.
+      if (isAPIError(error) || error instanceof UnauthorizedException) {
+        throw new UnauthorizedException("Invalid email or password");
+      }
+      throw error;
+    }
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: result.response.user.id },
+    });
 
     const stats = await this.prisma.stats.findFirst();
     if (!stats) {
@@ -173,147 +160,181 @@ export class AuthService {
       });
     }
 
-    return {
-      statusCode: 200,
-      Message: "Login success",
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        phone: user.phone,
-        role: String(user.role),
-        verified: user.verified,
-      },
-      token: token,
-    };
+    return { headers: result.headers, token, user: this.toUserResponse(user) };
   }
+
+  /** A fresh access_token for the Better Auth session in `headers`, or 401. */
+  async refresh(headers: Headers) {
+    let result: Awaited<ReturnType<typeof this.getSessionWithHeaders>>;
+    try {
+      result = await this.getSessionWithHeaders(headers);
+    } catch (error) {
+      if (isAPIError(error)) throw new UnauthorizedException("No session");
+      throw error;
+    }
+    if (!result.response) {
+      throw new UnauthorizedException("No session");
+    }
+    const token = await this.accessTokens.issueFor(result.response.user.id);
+    return { headers: result.headers, token };
+  }
+
+  private getSessionWithHeaders(headers: Headers) {
+    return this.auth.api.getSession({ headers, returnHeaders: true });
+  }
+
+  /**
+   * Revokes the Better Auth session in `headers`. Returns the headers that
+   * clear the session cookie, or null when there was no session to revoke
+   * (Better Auth's own rejection). Any other failure propagates, so logout
+   * never reports success while the session may still be alive.
+   */
+  async logout(headers: Headers): Promise<Headers | null> {
+    try {
+      const result = await this.auth.api.signOut({
+        headers,
+        returnHeaders: true,
+      });
+      return result.headers;
+    } catch (error) {
+      if (isAPIError(error)) return null;
+      throw error;
+    }
+  }
+
+  /**
+   * Asks Better Auth for a reset token; it emits user.forget_password through
+   * sendResetPassword. Unknown emails get the same answer and no event.
+   */
   async forget_password(ForgetPasswordDto: ForgetPasswordDto) {
     const email = this.normalizeEmail(ForgetPasswordDto.email);
-    const user = await this.UserService.findByEmail(email);
-    if (!user) {
-      return {
-        statusCode: 200,
-        message:
-          "If an account exists, a reset link has been sent to your email",
-      };
+    try {
+      await this.auth.api.requestPasswordReset({ body: { email } });
+    } catch (error) {
+      if (isAPIError(error)) {
+        throw new BadRequestException(error.body?.message ?? error.message);
+      }
+      throw error;
     }
-    const payload: JwtPayload = {
-      sub: String(user.id),
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      verified: user.verified,
-    };
-    const token = this.signToken(payload, "1d");
-    this.emitEvent("user.forget_password", {
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      token: token,
-    });
     return {
       statusCode: 200,
       message: "If an account exists, a reset link has been sent to your email",
     };
   }
+
+  /**
+   * Resets the password with a Better Auth one-time token (other sessions are
+   * revoked), then signs the user in with the new password for a fresh session.
+   */
   async reset_password(token: string, new_password: string) {
     this.ensurePasswordStrength(new_password);
+    const ctx = await this.auth.$context;
+    const verification = await ctx.internalAdapter.findVerificationValue(
+      `reset-password:${token}`,
+    );
+    const owner =
+      verification && verification.expiresAt > new Date()
+        ? await this.prisma.user.findUnique({
+            where: { id: verification.value },
+          })
+        : null;
+    if (!owner) {
+      throw new ForbiddenException("Invalid or expired token");
+    }
     try {
-      const decoded = this.jwtService.verify<JwtPayload>(token);
-      const user = await this.UserService.findByEmail(decoded.email);
-      if (!user) {
-        throw new BadRequestException("User not found");
-      }
-      const hashedPassword = await this.hashPassword(new_password);
-      await this.prisma.$transaction(async () => {
-        await this.UserService.update(user.id, {
-          password: hashedPassword,
-        });
-        await this.verify_email(token);
+      await this.auth.api.resetPassword({
+        body: { newPassword: new_password, token },
       });
-      return {
-        statusCode: 200,
-        message: "Password reset successful",
-        token: token,
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          phone: user.phone,
-          role: String(user.role),
-          verified: user.verified,
-        },
-      };
     } catch (error) {
-      console.error("Error resetting password:", error);
-      throw new ForbiddenException("Invalid or expired token");
-    }
-  }
-  async verify_email(token: string) {
-    try {
-      const decoded = this.jwtService.verify<JwtPayload>(token);
-
-      const user = await this.UserService.findByEmail(decoded.email);
-
-      if (!user) {
-        throw new BadRequestException("User not found");
+      if (isAPIError(error)) {
+        const code = String(error.body?.code ?? "");
+        if (code === "INVALID_TOKEN" || code === "USER_NOT_FOUND") {
+          throw new ForbiddenException("Invalid or expired token");
+        }
+        throw new BadRequestException(error.body?.message ?? error.message);
       }
-
-      const [updatedUser, Token] = await this.prisma.$transaction(
-        async (tx) => {
-          const userReturn = await this.UserService.update(user.id, {
-            verified: true,
-          });
-
-          const payload: JwtPayload = {
-            sub: userReturn.id,
-            name: userReturn.name,
-            email: userReturn.email,
-            role: userReturn.role,
-            verified: true,
-          };
-
-          const newToken = this.signToken(payload, "1d");
-
-          await tx.auditlog.create({
-            data: {
-              user_id: user.id,
-              action: "User verified their email: " + user.email,
-            },
-          });
-
-          await tx.notification.create({
-            data: {
-              user_id: user.id,
-              message: `Your email has been verified successfully.`,
-              title: "Email Verified",
-              isRead: false,
-            },
-          });
-          return [userReturn, newToken];
-        },
-      );
-
-      return {
-        statusCode: 200,
-        message: "Email verified successfully",
-        token: Token,
-        user: {
-          id: updatedUser.id,
-          name: updatedUser.name,
-          email: updatedUser.email,
-          role: updatedUser.role,
-          image: updatedUser.image,
-          verified: true,
-        },
-      };
+      throw error;
+    }
+    // The reset link proves ownership of the mailbox.
+    const user = await this.prisma.user.update({
+      where: { id: owner.id },
+      data: { verified: true },
+    });
+    let result: { headers: Headers };
+    try {
+      result = await this.auth.api.signInEmail({
+        body: { email: user.email, password: new_password },
+        returnHeaders: true,
+      });
     } catch (error) {
-      console.error("Error verifying email:", error);
+      // Better Auth refuses a session to a BANNED user (session.create.before).
+      if (isAPIError(error)) throw new UnauthorizedException("User not found");
+      throw error;
+    }
+    const accessToken = await this.accessTokens.issueFor(user.id);
+    return {
+      statusCode: 200,
+      message: "Password reset successful",
+      headers: result.headers,
+      token: accessToken,
+      user: this.toUserResponse(user),
+    };
+  }
+
+  /**
+   * Verifies the caller's own email with a Better Auth token. The token must
+   * belong to the caller (checked before it is consumed); the caller keeps
+   * their session and gets a fresh access_token with `verified: true`. A
+   * repeat by the owner once verified is a 200 with no token.
+   */
+  async verify_email(token: string, callerId: string) {
+    let email: unknown;
+    try {
+      email = decodeJwt(token).email;
+    } catch {
       throw new ForbiddenException("Invalid or expired token");
     }
+    const user =
+      typeof email === "string"
+        ? await this.UserService.findByEmail(email)
+        : null;
+    if (!user || user.id !== callerId) {
+      throw new ForbiddenException("Invalid or expired token");
+    }
+    let accessToken: string | null = null;
+    if (!user.verified) {
+      try {
+        await this.auth.api.verifyEmail({ query: { token } });
+      } catch (error) {
+        if (isAPIError(error)) {
+          throw new ForbiddenException("Invalid or expired token");
+        }
+        throw error;
+      }
+      accessToken = await this.accessTokens.issueFor(user.id);
+    }
+    return {
+      statusCode: 200,
+      message: "Email verified successfully",
+      token: accessToken,
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        image: user.image,
+        verified: true,
+      },
+    };
   }
+
+  /**
+   * Changes the password of the caller's Better Auth session and revokes the
+   * other sessions. Returns the headers carrying the refreshed session cookie.
+   */
   async change_password(
     userId: string,
+    headers: Headers,
     old_password: string,
     new_password: string,
   ) {
@@ -322,13 +343,26 @@ export class AuthService {
     if (!user) {
       throw new BadRequestException("User not found");
     }
-    const isMatched = await this.compare(old_password, user.password);
-    if (!isMatched) {
-      throw new UnauthorizedException("Wrong password");
+    let result: Awaited<ReturnType<typeof this.changeWithHeaders>>;
+    try {
+      result = await this.changeWithHeaders(
+        headers,
+        old_password,
+        new_password,
+      );
+    } catch (error) {
+      if (isAPIError(error)) {
+        if (error.body?.code === "INVALID_PASSWORD") {
+          throw new UnauthorizedException("Wrong password");
+        }
+        if (error.statusCode === 401) {
+          throw new UnauthorizedException("No session");
+        }
+        throw new BadRequestException(error.body?.message ?? error.message);
+      }
+      throw error;
     }
-    const hashedPassword = await this.hashPassword(new_password);
     await this.prisma.$transaction(async (tx) => {
-      await this.UserService.update(user.id, { password: hashedPassword });
       await tx.auditlog.create({
         data: {
           user_id: user.id,
@@ -345,20 +379,62 @@ export class AuthService {
       });
     });
     return {
-      statusCode: 200,
-      message: "Password changed successfully",
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        phone: user.phone,
-        role: String(user.role),
+      headers: result.headers,
+      body: {
+        statusCode: 200,
+        message: "Password changed successfully",
+        user: {
+          id: user.id,
+          email: user.email,
+          name: user.name,
+          phone: user.phone,
+          role: String(user.role),
+        },
       },
     };
   }
-  async doctor_register(body: DoctorRegisterDto, file: Express.Multer.File) {
-    const email = this.normalizeEmail(body.email);
 
+  private changeWithHeaders(
+    headers: Headers,
+    currentPassword: string,
+    newPassword: string,
+  ) {
+    return this.auth.api.changePassword({
+      body: { currentPassword, newPassword, revokeOtherSessions: true },
+      headers,
+      returnHeaders: true,
+    });
+  }
+  /**
+   * Better Auth's Google authorization URL plus the headers carrying its state
+   * cookie. Google returns to Better Auth's callback, which creates or links
+   * the user, sets the session cookie and redirects to /auth/google/done.
+   */
+  async googleSignIn(headers: Headers) {
+    // Absolute, through the public prefix (e.g. /api) the Nest API is
+    // reached under; Better Auth itself is at the origin (/auth/ba).
+    const callbackURL = `${readAuthEnv().publicApiUrl}/auth/google/done`;
+    const result = await this.auth.api.signInSocial({
+      body: {
+        provider: "google",
+        callbackURL,
+        errorCallbackURL: `${this.frontendBaseUrl}/login?error=google`,
+      },
+      headers,
+      returnHeaders: true,
+    });
+    if (!result.response.url) {
+      throw new Error("Better Auth returned no Google authorization URL");
+    }
+    return { headers: result.headers, url: result.response.url };
+  }
+
+  /** Files a doctor application for the logged-in caller (`userId`). */
+  async doctor_register(
+    userId: string,
+    body: DoctorRegisterDto,
+    file: Express.Multer.File,
+  ) {
     // location arrives as a JSON string from multipart/form-data
     if (typeof body.location === "string") {
       try {
@@ -368,10 +444,10 @@ export class AuthService {
       }
     }
 
-    const user = await this.UserService.findByEmail(email);
+    const user = await this.UserService.findById(userId);
 
     if (!user) {
-      throw new BadRequestException("The email does not exist");
+      throw new BadRequestException("User not found");
     }
 
     if (!user.verified) {
@@ -458,118 +534,11 @@ export class AuthService {
       doctorRetrun,
     };
   }
-  async validateGoogleUser(profile: GoogleProfile) {
-    const email = this.normalizeEmail(
-      (profile.emails && profile.emails[0]?.value) || "",
-    );
-    let user = await this.UserService.findByEmail(email);
-    let NewUser = false;
-
-    const [token, userReturn] = await this.prisma.$transaction(async (tx) => {
-      if (!user) {
-        user = await this.UserService.create({
-          email,
-          name: profile.displayName || "User",
-          password: await this.hashPassword(Math.random().toString(36)),
-          verified: true,
-        });
-        NewUser = true;
-      }
-
-      const payload: JwtPayload = {
-        sub: user.id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        verified: user.verified,
-      };
-
-      const token = this.signToken(payload, "1d");
-
-      if (NewUser) {
-        await tx.auditlog.create({
-          data: {
-            user_id: user.id,
-            action: "New user registered with Google",
-          },
-        });
-        await tx.notification.create({
-          data: {
-            user_id: user.id,
-            message: `Welcome ${user.name}! Thank you for registering`,
-            title: "Welcome to Our Platform!",
-            isRead: false,
-          },
-        });
-        this.emitEvent("user.created", {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          token: token,
-          role: user.role,
-          verified: user.verified,
-        });
-      }
-      return [token, user];
-    });
-    return {
-      token,
-      user: {
-        id: userReturn.id,
-        email: userReturn.email,
-        name: userReturn.name,
-        role: String(userReturn.role),
-        verified: userReturn.verified,
-      },
-    };
-  }
-  generateTokenForGoogleUser(user: {
-    id: string;
-    name: string;
-    email: string;
-    role: Role;
-  }) {
-    const payload: JwtPayload = {
-      sub: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      verified: true,
-    };
-    const token = this.signToken(payload, "1d");
-    return token;
-  }
-  async validateToken(token: string) {
+  async verifyJwtToken(token: string): Promise<boolean> {
     try {
-      const decoded = this.jwtService.verify<JwtPayload>(token);
-      const user = await this.UserService.findByEmail(decoded.email);
-      if (!user) {
-        throw new BadRequestException("User not found");
-      }
-      return {
-        statusCode: 200,
-        message: "Token is valid",
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          phone: user.phone,
-          role: String(user.role),
-          verified: user.verified,
-        },
-      };
-    } catch (error) {
-      console.error("Error validating token:", error);
-      throw new ForbiddenException("Invalid or expired token");
-    }
-  }
-
-  verifyJwtToken(token: string): boolean {
-    try {
-      this.jwtService.verify<JwtPayload>(token);
+      await verifyAccessToken(token, this.jwks);
       return true;
-    } catch (error) {
-      console.error("Error verifying JWT token:", error);
+    } catch {
       return false;
     }
   }

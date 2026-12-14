@@ -6,8 +6,9 @@ type UserCreatedEvent = {
   id: string;
   email: string;
   name: string;
-  token: string;
 };
+
+type UserTokenEvent = UserCreatedEvent & { token: string };
 
 export type AppointmentCreatedEvent = {
   patientEmail: string;
@@ -32,9 +33,17 @@ export type DoctorRegisteredEvent = {
 export class NotificationController {
   constructor(private readonly notificationService: NotificationService) { }
 
+  // user.created carries no token; the verification mail goes out on
+  // user.verify_email instead.
   @EventPattern('user.created')
-  async handleUserCreatedEvent(@Payload() data: UserCreatedEvent) {
-    await this.notificationService.handleUserCreatedEvent(data);
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars, @typescript-eslint/require-await
+  async handleUserCreatedEvent(@Payload() _data: UserCreatedEvent) {
+    return;
+  }
+
+  @EventPattern('user.verify_email')
+  async handleUserVerifyEmailEvent(@Payload() data: UserTokenEvent) {
+    await this.notificationService.handleUserVerifyEmailEvent(data);
   }
 
   @EventPattern('user.forget_password')

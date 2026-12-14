@@ -6,6 +6,7 @@ import { ToastContainer } from "react-toastify";
 import { useState, useEffect, createContext, useContext} from "react";
 import axios from "axios";
 import { I18nProvider } from "@/lib/i18n/I18nContext";
+import { refreshSession } from "@/lib/authRefresh";
 import AssistantBubble from "@/components/assistant/AssistantBubble";
 
 export type User = {
@@ -37,16 +38,34 @@ export function AuthProvider({
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    axios
-      .get(process.env.NEXT_PUBLIC_URL + "/auth/me", {
-        headers: {
-          "Cache-Control": "no-cache",
-        },
-        withCredentials: true,
-      })
+    // Refresh first so /auth/me sees a fresh token; a failed refresh just
+    // means "not logged in" and /auth/me answers 401.
+    refreshSession()
+      .catch(() => false)
+      .then(() =>
+        axios.get(process.env.NEXT_PUBLIC_URL + "/auth/me", {
+          headers: {
+            "Cache-Control": "no-cache",
+          },
+          withCredentials: true,
+        }),
+      )
       .then((res) => setUser(res.data))
       .catch(() => setUser(null))
       .finally(() => setLoading(false));
+  }, []);
+
+  // Keep the token fresh while a tab is open: every 10 minutes and on focus.
+  useEffect(() => {
+    const id = setInterval(() => void refreshSession(), 10 * 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refreshSession();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, []);
 
   return (

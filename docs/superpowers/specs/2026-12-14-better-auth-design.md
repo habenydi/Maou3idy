@@ -131,7 +131,8 @@ The design refreshes **before** the token expires, rather than retrying after a 
   - old HS256 `access_token` cookies stop being accepted, so everyone logs in once with their same password.
 - **Config:**
   - `BETTER_AUTH_SECRET` (new);
-  - `BETTER_AUTH_URL` / base URL;
+  - `BETTER_AUTH_URL`: origin only (`https://localhost:4430`); a path would make Better Auth ignore its `/auth/ba` base path. nginx routes `/auth/ba/` to the gateway, and only the Google callback and the JWKS are reachable there;
+  - `PUBLIC_API_URL` (`https://localhost:4430/api`) for links back into the Nest API;
   - the auth service's internal URL for slots to fetch JWKS;
   - Google keys reused.
 - `SECRET_KEY` is no longer needed by slots once its guard uses JWKS.

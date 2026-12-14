@@ -1,0 +1,16 @@
+{
+  "moduleFileExtensions": ["js", "mjs", "json", "ts"],
+  "rootDir": ".",
+  "testEnvironment": "node",
+  "testRegex": ".e2e-spec.ts$",
+  "transform": {
+    "^.+\\.ts$": "ts-jest",
+    "^.+\\.m?js$": "<rootDir>/esm-to-cjs.js"
+  },
+  "transformIgnorePatterns": [
+    "/node_modules/(?!(better-auth|@better-auth|better-call|rou3|jose|kysely|nanostores|@noble)/)"
+  ],
+  "moduleNameMapper": {
+    "^src/(.*)$": "<rootDir>/../src/$1"
+  }
+}
