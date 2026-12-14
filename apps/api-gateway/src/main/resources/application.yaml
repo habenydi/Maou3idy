@@ -18,11 +18,11 @@ spring:
     gateway:
       server:
         webmvc:
+          # Same rule as CorsConfig.java: only the platform's own site (NGINX_URL).
           globalcors:
             cors-configurations:
               '[/**]':
-                allowedOriginPatterns:
-                  - "*"
+                allowedOrigins: ${NGINX_URL:https://localhost:4430}
                 allowedMethods:
                   - GET
                   - POST
