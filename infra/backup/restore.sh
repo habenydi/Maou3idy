@@ -6,7 +6,7 @@
 #   docker compose -p app -f infra/docker-compose.yml exec backup sh infra/backup/restore.sh auth_db
 # or, from the host, `docker exec -it backup sh /app/restore.sh auth_db`):
 #
-#   ./restore.sh <auth_db|slots_db> [path/to/specific_backup.sql.gz]
+#   ./restore.sh <auth_db|slots_db|agent_db> [path/to/specific_backup.sql.gz]
 #
 # This DROPS and recreates the target database's data before restoring —
 # it is destructive by design (that's what "restore" means) and asks for
@@ -14,7 +14,7 @@
 set -eu
 
 BACKUP_DIR="/backups"
-LABEL="${1:?Usage: restore.sh <auth_db|slots_db> [backup_file]}"
+LABEL="${1:?Usage: restore.sh <auth_db|slots_db|agent_db> [backup_file]}"
 
 case "$LABEL" in
   auth_db)
@@ -25,8 +25,12 @@ case "$LABEL" in
     HOST="$SLOTS_DB_HOST"
     DB="$SLOTS_DB_NAME"
     ;;
+  agent_db)
+    HOST="${AGENT_DB_HOST:-agent_db}"
+    DB="${AGENT_DB_NAME:-agent_db}"
+    ;;
   *)
-    echo "Unknown target '$LABEL' — expected 'auth_db' or 'slots_db'" >&2
+    echo "Unknown target '$LABEL' — expected 'auth_db', 'slots_db' or 'agent_db'" >&2
     exit 1
     ;;
 esac

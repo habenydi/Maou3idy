@@ -80,6 +80,8 @@ while true; do
   ok=1
   dump_one "$AUTH_DB_HOST" "$AUTH_DB_NAME" "auth_db" || ok=0
   dump_one "$SLOTS_DB_HOST" "$SLOTS_DB_NAME" "slots_db" || ok=0
+  # Defaults: a backup .env from before the agent existed has no AGENT_DB_*.
+  dump_one "${AGENT_DB_HOST:-agent_db}" "${AGENT_DB_NAME:-agent_db}" "agent_db" || ok=0
 
   if [ "$ok" = "1" ]; then
     echo "[backup] cycle complete, all databases backed up successfully"
