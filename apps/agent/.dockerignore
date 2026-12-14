@@ -1,0 +1,9 @@
+.venv
+.env
+.db.env
+chroma_data
+tests
+__pycache__
+.pytest_cache
+pytest.ini
+requirements-dev.txt

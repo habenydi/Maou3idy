@@ -1,0 +1,164 @@
+{
+  "platform": {
+    "name": "Doctor Reservation Platform",
+    "description": "A platform that allows patients to find doctors, view doctor profiles, check available appointment slots, and book medical appointments.",
+    "users": [
+      "PATIENT",
+      "DOCTOR",
+      "ADMIN"
+    ],
+    "main_features": [
+      "User authentication",
+      "Doctor registration and verification",
+      "Doctor search",
+      "Doctor profiles",
+      "Appointment booking",
+      "Appointment management",
+      "Doctor reviews",
+      "Notifications"
+    ]
+  },
+
+  "authentication": {
+    "description": "The authentication system manages user registration, login, sessions, and access control.",
+    "registration": "Users can create an account by providing the required registration information.",
+    "login": "Registered users can log in using their credentials.",
+    "roles": {
+      "PATIENT": "A patient can search for doctors, view doctor profiles, and manage appointments.",
+      "DOCTOR": "A doctor can manage their profile, availability, and appointments.",
+      "ADMIN": "An administrator manages the platform and verifies doctors."
+    }
+  },
+
+  "doctors": {
+    "registration": "Doctors can register on the platform and submit their medical license for verification.",
+    "verification": "A newly registered doctor has a pending status until an administrator verifies the submitted information.",
+    "profile": "A verified doctor has a profile containing information such as their name, specialty, experience, and availability.",
+    "availability": "Doctors can create and manage available appointment slots.",
+    "status": {
+      "PENDING_DOCTOR": "The doctor has registered but has not yet been verified.",
+      "DOCTOR": "The doctor has been verified and can use the doctor features of the platform.",
+      "REJECTED": "The doctor's verification request has been rejected.",
+      "BANNED": "The doctor's account has been banned from using the platform."
+    }
+  },
+
+  "patients": {
+    "description": "Patients can use the platform to find doctors and manage their medical appointments.",
+    "actions": [
+      "Search for doctors",
+      "View doctor profiles",
+      "View available appointment slots",
+      "Book appointments",
+      "Cancel appointments",
+      "View appointments",
+      "Submit reviews"
+    ]
+  },
+
+  "appointments": {
+    "description": "The appointment system allows patients to reserve available time slots with doctors.",
+    "booking_process": [
+      "Patient searches for a doctor",
+      "Patient opens the doctor's profile",
+      "Patient views available appointment slots",
+      "Patient selects an available slot",
+      "Patient confirms the booking",
+      "The appointment is created"
+    ],
+    "rules": [
+      "Only available slots can be booked.",
+      "A slot cannot be booked by multiple patients.",
+      "Doctors manage their available appointment slots.",
+      "Patients can manage their existing appointments."
+    ],
+    "statuses": [
+      "BOOKED",
+      "CANCELLED",
+      "COMPLETED"
+    ]
+  },
+
+  "reviews": {
+    "description": "The platform allows patients to review doctors according to the platform's review rules.",
+    "features": [
+      "Create a review",
+      "View doctor reviews",
+      "Manage reviews"
+    ]
+  },
+
+  "notifications": {
+    "description": "The notification service handles notifications related to platform events such as appointments.",
+    "events": [
+      "Appointment booked",
+      "Appointment cancelled",
+      "Appointment completed",
+      "Doctor verification status changed"
+    ],
+    "architecture": "Notifications are processed asynchronously using RabbitMQ."
+  },
+
+  "architecture": {
+    "description": "The platform uses a microservices architecture.",
+    "services": [
+      {
+        "name": "Auth Service",
+        "responsibility": "Handles authentication, users, roles, and access control."
+      },
+      {
+        "name": "Appointment Service",
+        "responsibility": "Handles appointment booking, cancellation, and appointment management."
+      },
+      {
+        "name": "Doctor Service",
+        "responsibility": "Handles doctor profiles, doctor availability, and doctor-related operations."
+      },
+      {
+        "name": "Review Service",
+        "responsibility": "Handles doctor reviews."
+      },
+      {
+        "name": "Notification Service",
+        "responsibility": "Handles asynchronous notifications."
+      },
+      {
+        "name": "API Gateway",
+        "responsibility": "Provides a single entry point for communication with backend services."
+      }
+    ],
+    "infrastructure": {
+      "backend": "NestJS",
+      "frontend": "Next.js",
+      "database": "PostgreSQL",
+      "orm": "Prisma",
+      "message_broker": "RabbitMQ",
+      "cache": "Redis",
+      "reverse_proxy": "Nginx",
+      "containerization": "Docker"
+    }
+  },
+
+  "faq": [
+    {
+      "question": "How do I book an appointment?",
+      "answer": "Log in to your account, search for a doctor, open the doctor's profile, select an available appointment slot, and confirm the booking."
+    },
+    {
+      "question": "How can I become a doctor on the platform?",
+      "answer": "Register as a doctor and submit the required medical license. Your account will remain pending until an administrator verifies your information."
+    },
+    {
+      "question": "Why is my doctor account pending?",
+      "answer": "Doctor accounts require administrator verification before they can become active."
+    },
+    {
+      "question": "Can I cancel an appointment?",
+      "answer": "Patients can cancel their appointments according to the cancellation rules implemented by the platform."
+    },
+    {
+      "question": "How are notifications handled?",
+      "answer": "Appointment-related notifications are processed asynchronously through the notification service using RabbitMQ."
+    }
+  ]
+}
