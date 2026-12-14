@@ -6,6 +6,7 @@ import { ToastContainer } from "react-toastify";
 import { useState, useEffect, createContext, useContext} from "react";
 import axios from "axios";
 import { I18nProvider } from "@/lib/i18n/I18nContext";
+import AssistantBubble from "@/components/assistant/AssistantBubble";
 
 export type User = {
   sub: string;
@@ -105,6 +106,7 @@ export default function RootLayout({
         <I18nProvider>
           <AuthProvider>
           {children}
+          <AssistantBubble />
           </AuthProvider>
         </I18nProvider>
         <ToastContainer
