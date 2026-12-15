@@ -6,13 +6,13 @@ import { DoctorRegisteredEvent } from './notification.controller';
 @Injectable()
 export class NotificationService {
   constructor(private readonly mailService: MailerService) {}
-  async handleUserCreatedEvent(data: {
+  async handleUserVerifyEmailEvent(data: {
     id: string;
     email: string;
     name: string;
     token: string;
   }) {
-    console.log('Handling user.created event for:', data.email);
+    console.log('Handling user.verify_email event for:', data.email);
     try {
       const url = `${process.env.FRONTEND_URL}/verification-email?token=${encodeURIComponent(
         data.token,
@@ -33,7 +33,7 @@ export class NotificationService {
         `,
       });
     } catch (error) {
-      console.error('Failed to process user.created event:', error);
+      console.error('Failed to process user.verify_email event:', error);
     }
   }
 

@@ -1,11 +1,9 @@
-import { IsEmail, IsNotEmpty } from "class-validator";
+import { IsNotEmpty } from "class-validator";
 
+/** The applicant is the logged-in caller; a body `email` is ignored. */
 export class DoctorRegisterDto {
   @IsNotEmpty({ message: "Full name is required" })
   name: string;
-  @IsEmail({}, { message: "Invalid email format" })
-  @IsNotEmpty({ message: "Email is required" })
-  email: string;
   @IsNotEmpty({ message: "location is required" })
   location: {
     address: string;
