@@ -18,6 +18,7 @@ import { AppController } from "./app.controller";
 import { AppService } from "./app.service";
 import { SeedModule } from "./seed/seed.module";
 import { LoggerModule } from "nestjs-pino";
+import { BetterAuthModule } from "./better-auth/better-auth.module";
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { LoggerModule } from "nestjs-pino";
     PrometheusModule,
 
     AuthModule,
+    BetterAuthModule,
     PrismaModule,
     UsersModule,
 

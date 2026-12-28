@@ -1,4 +1,5 @@
 import axios, { isAxiosError } from "axios";
+import { lastRefreshAt, refreshSession } from "./authRefresh";
 
 /**
  * Client for the AI assistant, served by nginx at /ai on the platform's own
@@ -32,7 +33,13 @@ export type AssistantError =
   | "too_long"
   | "unavailable";
 
+/** Long assistant calls must not start with a nearly expired token. */
+async function refreshIfStale(): Promise<void> {
+  if (Date.now() - lastRefreshAt() > 10 * 60_000) await refreshSession();
+}
+
 export async function sendMessage(message: string, conversationId: string | null): Promise<ChatReply> {
+  await refreshIfStale();
   const { data } = await assistantApi.post<ChatReply>("/chat/", {
     message,
     conversation_id: conversationId,
@@ -41,6 +48,7 @@ export async function sendMessage(message: string, conversationId: string | null
 }
 
 export async function confirmAction(actionId: number): Promise<ChatReply> {
+  await refreshIfStale();
   const { data } = await assistantApi.post<ChatReply>(`/chat/actions/${actionId}/confirm`);
   return data;
 }

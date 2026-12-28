@@ -5,7 +5,7 @@ import { PrismaModule } from "src/prisma/prisma.module";
 import { AuthModule } from "src/auth/auth.module";
 
 @Module({
-  // AuthModule is what actually provides JwtService for JwtGuard — without
+  // AuthModule is what actually provides JWKS_KEY for JwtGuard — without
   // it, adding @UseGuards(JwtGuard, ...) to the controller crashes at boot
   // with "Nest can't resolve dependencies of the JwtGuard".
   imports: [PrismaModule, AuthModule],

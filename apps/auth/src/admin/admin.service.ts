@@ -1,8 +1,10 @@
-import { BadRequestException, Injectable } from "@nestjs/common";
+import { BadRequestException, Inject, Injectable } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
 import { Prisma, Role } from "@prisma/client";
 import { MetricsService } from "../metrics/metrics.service";
 import { RabbitMqService } from "src/rabbitmq/rabbitmq.service";
+import { BETTER_AUTH } from "src/better-auth/auth";
+import type { Auth } from "src/better-auth/auth";
 
 @Injectable()
 export class AdminService {
@@ -10,7 +12,18 @@ export class AdminService {
     private prisma: PrismaService,
     private metricsService: MetricsService,
     private readonly rabbitMqService: RabbitMqService,
+    @Inject(BETTER_AUTH) private readonly auth: Auth,
   ) {}
+
+  /**
+   * Ends every Better Auth session of the user, so their refresh fails at
+   * once. (revokeUserSessions is an admin-plugin endpoint, which we do not
+   * use; this is the internal adapter call it makes.)
+   */
+  private async revokeSessions(userId: string) {
+    const ctx = await this.auth.$context;
+    await ctx.internalAdapter.deleteUserSessions(userId);
+  }
 
   async getDashboard() {
     const now = new Date();
@@ -653,6 +666,7 @@ export class AdminService {
       return { message: `User with ID ${id} not found.`, status: "error" };
     }
 
+    await this.revokeSessions(id);
     await this.prisma.$transaction(async (tx) => {
       await tx.auditlog.create({
         data: {
@@ -725,6 +739,7 @@ export class AdminService {
 
       return user;
     });
+    await this.revokeSessions(id);
     this.rabbitMqService.emit("user.banned", {
       id: id,
       email: user.email,

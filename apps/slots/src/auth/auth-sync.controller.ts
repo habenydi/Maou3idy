@@ -29,6 +29,7 @@ interface DoctorEventPayload {
   };
 }
 
+/** user.deleted, user.banned, user.activated, user.disabled: { id, email, name }. */
 interface UserDeletedPayload {
   id: string;
 }
@@ -229,6 +230,57 @@ export class AuthSyncController {
         `❌ Failed to delete user ${data.id}: ${this.getErrorMessage(error)}`,
       );
     }
+  }
+
+  /**
+   * Applies an account-status change from auth to the local user, so the
+   * guard's BANNED check sees it at once. auth's payloads carry no role
+   * ({ id, email, name }), so `data` mirrors what auth's admin service wrote.
+   * updateMany: a user slots never synced is a no-op, not an error.
+   */
+  private async applyStatus(
+    payload: UserDeletedPayload,
+    data: { role?: Role; verified?: boolean },
+    eventName: string,
+  ): Promise<void> {
+    if (!payload?.id) {
+      this.logger.error(`❌ [${eventName}] Missing user id in payload`);
+      return;
+    }
+
+    try {
+      await this.prisma.user.updateMany({ where: { id: payload.id }, data });
+      this.logger.log(`✅ [${eventName}] Updated user ${payload.id}`);
+    } catch (error: unknown) {
+      this.logger.error(
+        `❌ [${eventName}] Failed to update user ${payload.id}: ${this.getErrorMessage(error)}`,
+      );
+    }
+  }
+
+  @EventPattern("user.banned")
+  async handleUserBanned(@Payload() data: UserDeletedPayload): Promise<void> {
+    await this.applyStatus(data, { role: Role.BANNED }, "user.banned");
+  }
+
+  // auth's activateUser sets role USER and verified true.
+  @EventPattern("user.activated")
+  async handleUserActivated(
+    @Payload() data: UserDeletedPayload,
+  ): Promise<void> {
+    await this.applyStatus(
+      data,
+      { role: Role.USER, verified: true },
+      "user.activated",
+    );
+  }
+
+  // auth's disableUser only sets verified false; the role is unchanged.
+  @EventPattern("user.disabled")
+  async handleUserDisabled(
+    @Payload() data: UserDeletedPayload,
+  ): Promise<void> {
+    await this.applyStatus(data, { verified: false }, "user.disabled");
   }
 
   @EventPattern("doctor.created")

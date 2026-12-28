@@ -1,9 +1,12 @@
-import { Injectable, Logger, OnApplicationBootstrap } from "@nestjs/common";
-import * as bcrypt from "bcrypt";
-import { JwtService } from "@nestjs/jwt";
+import {
+  Inject,
+  Injectable,
+  Logger,
+  OnApplicationBootstrap,
+} from "@nestjs/common";
 import { PrismaService } from "src/prisma/prisma.service";
-import { RabbitMqService } from "src/rabbitmq/rabbitmq.service";
-import { JwtPayload } from "src/auth/guards/jwt.guard";
+import { BETTER_AUTH } from "src/better-auth/auth";
+import type { Auth } from "src/better-auth/auth";
 
 @Injectable()
 export class SeedService implements OnApplicationBootstrap {
@@ -11,8 +14,7 @@ export class SeedService implements OnApplicationBootstrap {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly rabbitMqService: RabbitMqService,
-    private readonly jwtService: JwtService,
+    @Inject(BETTER_AUTH) private readonly auth: Auth,
   ) {}
 
   async onApplicationBootstrap() {
@@ -33,11 +35,28 @@ export class SeedService implements OnApplicationBootstrap {
       return;
     }
 
+    const ctx = await this.auth.$context;
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
       if (existing.role !== "ADMIN") {
         this.logger.warn(
           `A user already exists at ${email} but isn't ADMIN (role=${existing.role}) — leaving it alone. Change ADMIN_EMAIL or promote them manually if this was meant to be the admin account.`,
+        );
+      } else if (
+        !(await this.prisma.account.findFirst({
+          where: { userId: existing.id, providerId: "credential" },
+        }))
+      ) {
+        // A previous seed created the user but died before linking: repair it,
+        // otherwise the admin could never sign in.
+        await ctx.internalAdapter.linkAccount({
+          userId: existing.id,
+          providerId: "credential",
+          accountId: existing.id,
+          password: await ctx.password.hash(password),
+        });
+        this.logger.warn(
+          `Admin account ${email} had no credential account — linked one.`,
         );
       } else {
         this.logger.log(
@@ -47,59 +66,28 @@ export class SeedService implements OnApplicationBootstrap {
       return;
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    const user = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.user.create({
-        data: {
-          email,
-          name,
-          password: hashedPassword,
-          role: "ADMIN",
-          verified: true,
-        },
-      });
-
-      await tx.auditlog.create({
-        data: {
-          user_id: created.id,
-          action: "Admin account seeded on startup",
-        },
-      });
-
-      const stats = await tx.stats.findFirst();
-      if (!stats) {
-        await tx.stats.create({ data: { TotalUsers: 1 } });
-      } else {
-        await tx.stats.update({
-          where: { id: stats.id },
-          data: { TotalUsers: { increment: 1 } },
-        });
-      }
-
-      return created;
+    // Created through Better Auth's internal adapter so the admin gets a
+    // credential account (and can sign in), and the user.create.after hook
+    // runs the usual side effects and emits user.created once. Hash first so
+    // nothing that can fail sits between createUser and linkAccount; if the
+    // link still fails, the next boot repairs it (branch above).
+    const hashed = await ctx.password.hash(password);
+    const user = await ctx.internalAdapter.createUser(
+      { email, name, emailVerified: true, role: "ADMIN" },
+      { method: "admin" },
+    );
+    await ctx.internalAdapter.linkAccount({
+      userId: user.id,
+      providerId: "credential",
+      accountId: user.id,
+      password: hashed,
     });
-
-    const payload: JwtPayload = {
-      sub: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      verified: user.verified,
-    };
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-    const token = this.jwtService.sign(payload, { expiresIn: "1d" } as any);
-
-    this.rabbitMqService
-      .emit("user.created", {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        token,
-        role: String(user.role),
-        verified: user.verified,
-      })
-      .subscribe();
+    await this.prisma.auditlog.create({
+      data: {
+        user_id: user.id,
+        action: "Admin account seeded on startup",
+      },
+    });
 
     this.logger.log(`Seeded admin account: ${email}`);
   }

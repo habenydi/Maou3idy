@@ -103,7 +103,6 @@ function RegisterDoctor() {
       const payload = new FormData();
 
       payload.append("name", data.name);
-      payload.append("email", data.email);
       payload.append("location", JSON.stringify(data.location));
       data.languages.forEach((language) => {
         payload.append("languages", language);
